@@ -3,10 +3,8 @@ import numpy as np
 import pandas as pd
 from matplotlib.widgets import Button, Slider
 
-from option_visualizer.contracts import Option, Product
-
-COLOR_WAITING = "tab:orange"
-COLOR_KNOCKED = {"in": "tab:green", "out": "tab:red"}
+from option_visualizer import theme
+from option_visualizer.contracts import Cash, Forward, Option, Product
 
 
 class Player:
@@ -42,6 +40,7 @@ class Player:
         self.cash_received = self.calc_cash_received()
         self.first_hits = self.calc_first_hits()
         self.events = self.calc_events()
+        self.key_dates = self.calc_key_dates()
 
         self.position = 0
         self.playing = False
@@ -226,6 +225,43 @@ class Player:
 
         return sorted(events, key=lambda event: event[0])
 
+    def calc_key_dates(self) -> dict[int, list[str]]:
+        """
+        This method of class Player collects the key dates of every leg: initial fixing, expiries and
+        payments, and the observation dates of barriers monitored on given dates.
+
+        Parameters
+        ----------
+        None
+
+        Returns
+        -------
+        dict[int, list[str]]
+            Per date position, the distinct roles of that date, sorted by date.
+        """
+        key_dates = {0: ["initial fixing"]}
+
+        for _, contract in self.product.legs:
+            if isinstance(contract, Option):
+                role = f"{contract.kind} {round(contract.strike, 1):g}"
+            elif isinstance(contract, Forward):
+                role = f"forward {contract.strike:g}"
+            elif isinstance(contract, Cash):
+                role = f"cash {contract.amount:g}"
+            else:
+                role = type(contract).__name__.lower()
+            key_dates.setdefault(self.dates.get_loc(contract.payment_date), []).append(role)
+
+            for barrier in contract.barriers:
+                if barrier.dates is None:
+                    continue
+                for observation_date in barrier.dates:
+                    key_dates.setdefault(self.dates.get_loc(observation_date), []).append(
+                        f"obs {barrier.calc_label()}"
+                    )
+
+        return {position: list(dict.fromkeys(roles)) for position, roles in sorted(key_dates.items())}
+
     def calc_barrier_groups(self) -> dict[str, dict]:
         """
         This method of class Player groups barriers that share level, direction and knock, for drawing.
@@ -263,6 +299,25 @@ class Player:
         plt.Figure
             Figure with price chart, docked payoff profile, payoff history, event log and controls.
         """
+        with plt.rc_context(theme.RC_PARAMS):
+            figure = self.build_panels()
+
+        self.figure = figure
+        return figure
+
+    def build_panels(self) -> plt.Figure:
+        """
+        This method of class Player creates panels and controls; called inside the theme's style context.
+
+        Parameters
+        ----------
+        None
+
+        Returns
+        -------
+        plt.Figure
+            Styled figure.
+        """
         figure = plt.figure(figsize=(14, 8))
         layout = figure.add_gridspec(
             2, 2, width_ratios=[4, 1.4], height_ratios=[3, 1.3],
@@ -277,27 +332,35 @@ class Player:
         self.draw_profile_panel()
         self.draw_history_panel()
         self.ax_events.axis("off")
-        self.events_text = self.ax_events.text(0.0, 1.0, "", va="top", family="monospace", fontsize=8)
-        self.title = figure.suptitle("")
+        self.events_text = self.ax_events.text(0.0, 1.0, "", va="top", family="monospace", fontsize=8, color=theme.TEXT)
+        self.title = figure.suptitle("", color=theme.TEXT, fontsize=13, fontweight="bold")
+        for ax in (self.ax_price, self.ax_profile, self.ax_history):
+            theme.draw_corner_bracket(figure=figure, ax=ax)
 
         self.ax_button = figure.add_axes([0.06, 0.035, 0.07, 0.05])
-        self.button = Button(self.ax_button, "Play")
+        self.button = Button(self.ax_button, "PLAY", color=theme.PANEL_2, hovercolor=theme.BORDER)
+        self.button.label.set_color(theme.GOLD)
+        for spine in self.ax_button.spines.values():
+            spine.set_edgecolor(theme.GOLD)
         self.button.on_clicked(lambda _: self.toggle_play())
 
         self.ax_slider = figure.add_axes([0.2, 0.045, 0.6, 0.03])
-        self.slider = Slider(self.ax_slider, "Date", 0, len(self.dates) - 1, valinit=0, valstep=1)
+        self.slider = Slider(
+            self.ax_slider, "DATE", 0, len(self.dates) - 1, valinit=0, valstep=1,
+            color=theme.GOLD, track_color=theme.PANEL_2, initcolor="none", handle_style={"facecolor": theme.GOLD, "edgecolor": theme.BACKGROUND},
+        )
+        self.slider.label.set_color(theme.MUTED)
+        self.slider.valtext.set_color(theme.GOLD)
         self.slider.on_changed(lambda value: self.render(position=int(value)))
 
         self.timer = figure.canvas.new_timer(interval=self.interval_ms)
         self.timer.add_callback(self.advance)
         figure.canvas.mpl_connect("key_press_event", self.on_key)
-
-        self.figure = figure
         return figure
 
     def draw_price_panel(self) -> None:
         """
-        This method of class Player draws the price chart: strikes, barriers, payment dates and the unfolding series.
+        This method of class Player draws the price chart: strikes, barriers, key dates and the unfolding series.
 
         Parameters
         ----------
@@ -311,30 +374,36 @@ class Player:
         ax = self.ax_price
 
         for strike in self.calc_strikes():
-            ax.axhline(strike, color="grey", linestyle=":", linewidth=1)
-        for _, contract in self.product.legs:
-            ax.axvline(contract.payment_date, color="grey", linestyle="--", linewidth=0.6, alpha=0.5)
+            ax.axhline(strike, color=theme.MUTED, linestyle=":", linewidth=1)
+
+        self.key_date_lines = []
+        for position, roles in self.key_dates.items():
+            line = ax.axvline(self.dates[position], color=theme.BRASS, linestyle="--", linewidth=1, alpha=0.5)
+            ax.text(
+                self.dates[position], 0.98, ", ".join(roles) + "  ", transform=ax.get_xaxis_transform(),
+                rotation=90, ha="left" if position == 0 else "right", va="top", fontsize=7, color=theme.MUTED,
+            )
+            self.key_date_lines.append((position, line))
 
         self.barrier_artists = {}
         for label, group in self.calc_barrier_groups().items():
             monitored_dates = self.dates[group["mask"]]
             if group["daily"]:
-                artist, = ax.plot(monitored_dates, np.full(len(monitored_dates), group["level"]), linewidth=1.5, color=COLOR_WAITING, label=label)
+                artist, = ax.plot(monitored_dates, np.full(len(monitored_dates), group["level"]), linewidth=1.5, color=theme.BRASS, label=label)
             else:
-                artist, = ax.plot(monitored_dates, np.full(len(monitored_dates), group["level"]), linestyle="none", marker="D", markersize=5, color=COLOR_WAITING, label=label)
+                artist, = ax.plot(monitored_dates, np.full(len(monitored_dates), group["level"]), linestyle="none", marker="D", markersize=5, color=theme.BRASS, label=label)
             self.barrier_artists[label] = (artist, group["knock"])
 
-        self.price_line, = ax.plot([], [], color="black", linewidth=1.2)
-        self.price_dot, = ax.plot([], [], "o", color="black")
-        self.price_level = ax.axhline(self.prices[0], color="black", linewidth=0.6, alpha=0.4)
+        self.price_line, = ax.plot([], [], color=theme.GOLD, linewidth=1.3)
+        self.price_dot, = ax.plot([], [], "o", color=theme.GOLD, markeredgecolor=theme.TEXT)
+        self.price_level = ax.axhline(self.prices[0], color=theme.TEXT, linewidth=0.6, alpha=0.3)
 
         ax.set_xlim(self.dates[0], self.dates[-1])
         ax.set_ylim(self.grid[0], self.grid[-1])
-        ax.set_ylabel("Underlying")
-        ax.grid(alpha=0.3)
+        ax.set_ylabel("UNDERLYING")
         ax.tick_params(labelbottom=False)
         if self.barrier_artists:
-            ax.legend(loc="upper left", fontsize=8)
+            ax.legend(loc="lower left", fontsize=8)
 
     def draw_profile_panel(self) -> None:
         """
@@ -351,18 +420,17 @@ class Player:
         """
         ax = self.ax_profile
 
-        ax.plot(self.profiles[0], self.grid, color="grey", linestyle="--", linewidth=1, label="at start")
-        self.profile_line, = ax.plot([], [], color="tab:blue", linewidth=2, label="if price moves here\nand stays")
-        self.profile_dot, = ax.plot([], [], "o", color="black")
-        self.profile_level = ax.axhline(self.prices[0], color="black", linewidth=0.6, alpha=0.4)
-        ax.axvline(0.0, color="grey", linewidth=0.6)
+        ax.plot(self.profiles[0], self.grid, color=theme.MUTED, linestyle="--", linewidth=1, label="at start")
+        self.profile_line, = ax.plot([], [], color=theme.GOLD, linewidth=2, label="if price moves here\nand stays")
+        self.profile_dot, = ax.plot([], [], "o", color=theme.GOLD, markeredgecolor=theme.TEXT)
+        self.profile_level = ax.axhline(self.prices[0], color=theme.TEXT, linewidth=0.6, alpha=0.3)
+        ax.axvline(0.0, color=theme.BORDER, linewidth=0.8)
 
         low, high = self.profiles.min(), self.profiles.max()
         margin = 0.08 * max(high - low, 1.0)
         ax.set_xlim(low - margin, high + margin)
-        ax.set_xlabel("Payoff")
+        ax.set_xlabel("PAYOFF")
         ax.tick_params(labelleft=False)
-        ax.grid(alpha=0.3)
         ax.legend(loc="upper left", fontsize=8)
 
     def draw_history_panel(self) -> None:
@@ -380,14 +448,13 @@ class Player:
         """
         ax = self.ax_history
 
-        self.flat_line, = ax.plot([], [], color="tab:blue", label="payoff if price stays flat from here")
-        self.cash_line, = ax.step([], [], where="post", color="tab:green", label="cash received")
+        self.flat_line, = ax.plot([], [], color=theme.GOLD, label="payoff if price stays flat from here")
+        self.cash_line, = ax.step([], [], where="post", color=theme.GREEN, label="cash received")
 
         values = np.concatenate([self.flat_payoffs, self.cash_received])
         margin = 0.08 * max(values.max() - values.min(), 1.0)
         ax.set_ylim(values.min() - margin, values.max() + margin)
-        ax.set_ylabel("Payoff")
-        ax.grid(alpha=0.3)
+        ax.set_ylabel("PAYOFF")
         ax.legend(loc="upper left", fontsize=8)
 
     def render(self, position: int) -> None:
@@ -412,6 +479,12 @@ class Player:
         self.price_dot.set_data([self.dates[position]], [price])
         self.price_level.set_ydata([price, price])
 
+        upcoming = [key_position for key_position, _ in self.key_date_lines if key_position > position]
+        for key_position, line in self.key_date_lines:
+            is_next = bool(upcoming) and key_position == upcoming[0]
+            line.set_color(theme.GOLD if is_next else theme.BRASS)
+            line.set_alpha(0.9 if is_next else 0.5)
+
         self.profile_line.set_data(self.profiles[position], self.grid)
         self.profile_dot.set_data([self.flat_payoffs[position]], [price])
         self.profile_level.set_ydata([price, price])
@@ -421,13 +494,13 @@ class Player:
 
         for label, (artist, knock) in self.barrier_artists.items():
             is_hit = self.first_hits.get(label, len(self.dates)) <= position
-            artist.set_color(COLOR_KNOCKED[knock] if is_hit else COLOR_WAITING)
+            artist.set_color(theme.KNOCKED[knock] if is_hit else theme.BRASS)
 
         past_events = [f"{self.dates[event_position].date()}  {text}" for event_position, text in self.events if event_position <= position]
-        self.events_text.set_text("Events\n\n" + ("\n".join(past_events[-12:]) or "none yet"))
+        self.events_text.set_text("EVENTS\n\n" + ("\n".join(past_events[-12:]) or "none yet"))
 
         self.slider.valtext.set_text(str(self.dates[position].date()))
-        self.title.set_text(f"{self.product.name}    |    {self.dates[position].date()}    S = {price:.2f}")
+        self.title.set_text(f"{self.product.name.upper()}    |    {self.dates[position].date()}    S = {price:.2f}")
         self.figure.canvas.draw_idle()
 
     def advance(self) -> None:
@@ -468,7 +541,7 @@ class Player:
             self.timer.start()
         else:
             self.timer.stop()
-        self.button.label.set_text("Pause" if self.playing else "Play")
+        self.button.label.set_text("PAUSE" if self.playing else "PLAY")
 
     def on_key(self, event) -> None:
         """

@@ -22,5 +22,9 @@ def test_player_ends_on_realised_payoff(tmp_path) -> None:
     assert np.isclose(player.cash_received[-1], realised)
     assert np.allclose(player.profiles[-1], realised)
 
+    assert list(player.key_dates) == [0, 20, 40, 60]
+    assert player.key_dates[40] == ["call 100", "obs up-and-out 100"]
+    assert player.key_dates[60] == ["call 100", "cash 100", "put 100"]
+
     player.save_frame(position=30, file_name=str(tmp_path / "frame.png"))
     assert (tmp_path / "frame.png").exists()
