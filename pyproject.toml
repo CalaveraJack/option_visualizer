@@ -1,14 +1,19 @@
 [project]
-name = "minimal-project"
-version = "0.1.0"
-description = "A minimal project to install numpy and pandas"
-requires-python = ">=3.9"
+name = "option-visualizer"
+version = "0.2.0"
+description = "Structuring desk for derivatives: traded atoms, structured products and a payoff player over time series"
+requires-python = ">=3.10"
 dependencies = [
     "numpy",
     "pandas",
-    "mpl-tools",
     "matplotlib"
 ]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.setuptools]
+packages = ["option_visualizer"]
 
 [build-system]
 requires = ["setuptools", "wheel"]
